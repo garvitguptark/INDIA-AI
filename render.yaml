@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: dellivery-ndr-rescue
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/stats
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: TMS_BASE_URL
+        value: https://d2fx6o52qv8n2b.cloudfront.net
+      - key: LLM_API_KEY       # optional: Groq key; without it the bot runs rules-only
+        sync: false
+      - key: TMS_API_KEY       # optional: reuse one sandbox tenant across restarts
+        sync: false
+      - key: REMINDER_MINUTES
+        value: "60"

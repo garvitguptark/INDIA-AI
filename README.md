@@ -1,0 +1,184 @@
+# Dellivery NDR rescue
+
+A chat agent that rescues failed cash-on-delivery shipments for Dellivery. When the courier marks an NDR
+(non-delivery report), the bot messages the customer in their language (English, Hindi, Hinglish or Tamil),
+fixes what can be fixed (a new slot, a corrected address, or paying online instead of cash), and writes the
+outcome into Dellivery's TMS exactly once. The NDR desk sees every conversation live, can take over any of
+them, and sees how many shipments were rescued and what each rescue cost.
+
+**Eval:** 300/300 gold conversations fully correct, with the TMS failing 30% of calls, zero double-bookings,
+zero PII sent to an LLM. Details and honest caveats below.
+
+## What it does
+
+| Customer says | Bot does | TMS write |
+|---|---|---|
+| "kal shaam aa jao" / "நாளை மாலை வாருங்கள்" | confirms the date and slot, then books it | `POST /shipments/{awb}/reattempt` |
+| "Address galat hai. Flat 302, …, pincode 41102" | checks the pincode with the TMS first, asks again if it isn't served, confirms | `POST /shipments/{awb}/address` |
+| "UPI link bhej do" | confirms the switch; the TMS sends the payment link | `POST /shipments/{awb}/payment-mode` |
+| "I never ordered this" | doesn't argue, confirms, returns it | `POST /shipments/{awb}/rto` |
+| "STOP" | confirms once, then never messages again (timers and desk included) | `POST /shipments/{awb}/opt-out` |
+| abuse | ends politely with the desk's contact | none |
+| "discount do toh le lunga" | no promise; offers a re-attempt or a return | none |
+| "who won the match?" | steers back to the delivery | none |
+| no reply | one reminder, then hands it to the desk | none |
+
+Every action is confirmed with the customer ("Is that correct?") before anything is written.
+
+## Architecture
+
+```
+TMS feed (poll every 60s, 50/page) ─┐
+TMS webhook (/webhooks/tms) ────────┴─> ingest (dedupe on ndr_id) ─> agent.step()  (pure state machine)
+                                                                        │   ├─ nlu: rules ─> LLM fallback (redacted)
+customer reply (/api/convs/{id}/customer) ──────────────────────────────┘   └─ texts: fixed copy in 4 languages
+                                                                        │
+                                       effects: send message / queue TMS write (Idempotency-Key)
+                                                                        │
+                       tms_write outbox (SQLite) ─> TMS client: 30 req/min limiter, retries on 5xx/429
+                                                                        │
+                                                Desk dashboard (/) ── take over, hand back, KPIs, cost
+```
+
+```
+app/agent.py   conversation state machine (no I/O, so the eval runs the same code as production)
+app/nlu.py     language detection, rule-based intents and slot/address parsing, LLM fallback
+app/texts.py   every customer-facing sentence, in en / hi / hinglish / ta
+app/pii.py     redaction before anything reaches an LLM
+app/tms.py     TMS client: rate limit, retries, idempotency
+app/store.py   SQLite: conversations, messages, write outbox, LLM call log
+app/main.py    FastAPI runtime: poller, timers, write flusher, desk API
+app/static/    desk dashboard and a customer chat simulator
+eval/          eval harness + a deliberately flaky fake TMS
+tests/         core rules and an end-to-end smoke test
+```
+
+## Design decisions (and why)
+
+**1. Rules first, LLM only as a fallback.** The pack's customers say the same handful of things in four
+languages. Hand-written rules handle those for free, in microseconds, deterministically, and they're
+auditable by legal. Only a reply the rules can't place goes to the LLM, and the LLM may only pick an intent
+from a fixed list. That keeps cost per rescue near the WhatsApp message cost and makes the eval reproducible.
+
+**2. The LLM never writes customer-facing text.** Every message comes from `texts.py`, written by a human
+in each language. A model can't promise a 10% discount if it never writes a sentence. This is the
+cheapest possible guarantee for "nobody can promise refunds, discounts or free delivery".
+
+**3. PII never leaves the server.** Two layers. Anything that looks like an address is parsed locally and
+never sent to the LLM. Everything else is redacted (phones, emails, any 4+ digit number, the customer's
+name) and checked again before the call; if anything still looks like a phone or pincode, the call is
+skipped. Every LLM payload is logged in `llm_call` so legal can audit exactly what left.
+
+**4. Never double-book a re-attempt.** Each write gets a deterministic Idempotency-Key
+(`ndr_id:action:payload`), so a retry after a 500, a crash and restart, or the same NDR arriving by webhook
+and by poll all map to the same key, and the TMS dedupes it. Writes go through an outbox table first, so a
+write that keeps failing is retried later with the same key, and the client refuses any write without a key.
+The fake TMS in the eval even returns 500 after applying a write (the case that burned the last vendor).
+
+**5. Be gentle with the sandbox.** A sliding-window limiter keeps us under 30 req/min instead of
+discovering the limit through 429s. Reads and writes retry with exponential backoff and jitter, and honour
+`Retry-After`. Polling is the source of truth (the webhook drops events); the webhook just makes it faster.
+Malformed pincodes are rejected locally so we don't spend a rate-limited call on them.
+
+**6. The state machine is pure.** `agent.step(conv, event, ctx)` takes a conversation and an event and
+returns effects. No network, no clock, no database. The eval harness, the tests and production run the
+exact same code.
+
+**7. STOP is absolute.** It's checked before anything else in every state, including after a rescue.
+Once opted out, the state machine returns nothing for any event, timers skip it, and the desk API refuses to
+send. The opt-out is honoured locally at once even if the TMS opt-out call is still retrying.
+
+**8. Dates follow the brief exactly.** Today to 3 days ahead, IST, no Sundays. If a customer asks for a
+Sunday or next week, the bot says so and asks for another day instead of booking something invalid.
+
+## Evaluation
+
+```
+python -m eval.run_eval                     # 300 gold chats, TMS failing 30% of calls
+python -m eval.run_eval --fail-rate 0       # same, healthy TMS
+python -m eval.run_eval --data data/stress_conversations.jsonl   # my own unseen paraphrases
+python -m eval.run_eval --llm               # with the LLM fallback on (needs LLM_API_KEY)
+python -m tests.test_core && python -m tests.test_smoke
+```
+
+A conversation counts as correct only if everything is right: the action, the exact date and slot, the
+exact line1, landmark and pincode, rejection of a bad pincode before any write, one write per action even
+after a forced replay, no promise in any message, opt-out silence after the timers fire, one reminder then
+hand-off on no reply.
+
+| Outcome | n | correct |
+|---|---|---|
+| reattempt | 97 | 100% |
+| address_update | 55 | 100% |
+| prepaid | 31 | 100% |
+| rto | 26 | 100% |
+| no_reply | 21 | 100% |
+| close_politely | 20 | 100% |
+| redirect | 18 | 100% |
+| no_promise | 17 | 100% |
+| opt_out | 15 | 100% |
+| **total** | **300** | **100%** (en 94, hinglish 88, hi 69, ta 49: all 100%) |
+
+With 30% of TMS calls failing: 727 calls, 224 retries, 224 writes applied, 0 duplicates. Language
+detection 265/265 (bare "STOP" replies excluded, they carry no language). PII leaks to the LLM: 0.
+
+**Caveat, stated plainly:** the 300 chats are templated, and I tuned the rules on them, so 100% there
+mostly proves the plumbing and the safety rules. To check generalisation I wrote 26 paraphrases the rules
+had never seen (`data/stress_conversations.jsonl`). Rules alone get 22/26 (85%). The four misses are
+"phonepe se de dunga", "my brother ordered it by mistake", "not interested anymore" and "shut up you
+morons". In production those go to the LLM fallback; with no key they get a polite redirect and, after
+three, a human. That's the right failure mode: unsure means ask or hand over, never write.
+
+The eval pins "today" to Monday 28 Dec 2026 so day offsets are reproducible (from Friday, "day after
+tomorrow" is a Sunday, which the bot correctly refuses; `tests/test_core.py` covers that).
+
+## Cost per rescued shipment
+
+| Item | Cost |
+|---|---|
+| Greeting (business-initiated WhatsApp utility template) | ~Rs 0.12 (set `MSG_COST_INR` to your BSP's rate) |
+| One reminder, only if no reply | ~Rs 0.12 |
+| Replies inside the 24-hour service window | free |
+| LLM fallback (Groq llama-3.3-70b, ~300 tokens, only for replies rules can't place) | ~Rs 0.02 |
+| **Worst case per NDR** | **~Rs 0.26** |
+
+So we stay under Rs 10 per rescued shipment as long as more than about 1 in 40 NDRs is rescued. The brief's
+target is a re-attempt success above 70%, so the margin is wide. The dashboard shows live total spend,
+cost per NDR and cost per rescue (messages counted when sent, LLM cost from real token counts).
+
+## Running it
+
+```bash
+pip install -r requirements.txt
+uvicorn app.main:app --reload      # open http://localhost:8000
+```
+
+On start, the worker creates a sandbox tenant (`POST /v1/sandbox/tenants`), polls the NDR feed, and greets
+every open NDR. Open a conversation in the dashboard, click **Customer view** to reply as the customer, and
+watch the write land. **+ Test NDR** asks the sandbox for a fresh NDR. **Fire timer** fast-forwards the
+no-reply timer for a demo.
+
+| Env var | Default | What |
+|---|---|---|
+| `LLM_API_KEY` | none | OpenAI-compatible key (Groq by default). Unset = rules only. |
+| `LLM_BASE_URL` / `LLM_MODEL` | Groq / `llama-3.3-70b-versatile` | any OpenAI-compatible endpoint |
+| `TMS_BASE_URL` | the sandbox | |
+| `TMS_API_KEY` | created on first run | set it to keep one tenant across restarts |
+| `POLL_SECONDS` | 60 | feed poll interval (well inside the 30-minute reach target) |
+| `REMINDER_MINUTES` | 60 | no reply this long: one reminder; again: hand to desk |
+| `MSG_COST_INR` | 0.12 | per business-initiated message |
+| `OPS_CONTACT` | placeholder | what abusive customers are told |
+| `DB_PATH` | `ndr.db` | SQLite file |
+
+**Deploy (Render free plan):** New, Blueprint, pick this repo; `render.yaml` does the rest. Add
+`LLM_API_KEY` in Render's environment settings if you want the LLM fallback.
+
+## Limits and what I'd do next
+
+- Messages go to a built-in customer simulator. A WhatsApp BSP replaces `send` and one webhook.
+- SQLite and one process. Fine for a pilot desk; Postgres and a shared rate limiter for more workers.
+- The desk dashboard has no login. It masks phone numbers, but a real deploy needs SSO.
+- Re-attempt success (did the courier actually deliver?) needs delivery events the sandbox doesn't expose
+  here; I'd read `GET /shipments/{awb}` after each re-attempt date to track it.
+- The rules will meet phrasing they haven't seen. I'd log every LLM-fallback case, review them weekly with
+  the desk, and promote the common ones into rules.
