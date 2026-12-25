@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dellivery NDR desk</title>
+<style>
+:root{--bg:#f6f6f3;--card:#fff;--ink:#1d1d1b;--mute:#6b6b66;--line:#e4e3dd;--acc:#1f6f5c;--warn:#b5532a}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:baseline;gap:16px;padding:16px 24px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0}header small{color:var(--mute)}#health{margin-left:auto;font-size:12px;color:var(--mute)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;padding:16px 24px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.kpi b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.kpi span{color:var(--mute);font-size:12px}
+.kpi.main b{color:var(--acc)}
+main{display:grid;grid-template-columns:minmax(380px,1fr) 1.2fr;gap:16px;padding:0 24px 24px;min-height:60vh}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
+.bar{display:flex;gap:8px;padding:10px;border-bottom:1px solid var(--line)}
+select,input,button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+button{cursor:pointer}button.primary{background:var(--acc);color:#fff;border-color:var(--acc)}
+.list{overflow:auto;max-height:65vh}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.row:hover,.row.sel{background:#eef3f1}.row small{color:var(--mute)}
+.pill{font-size:11px;padding:1px 7px;border-radius:10px;background:#ecebe6;white-space:nowrap}
+.pill.RESOLVED{background:#dcefe7;color:#155c49}.pill.OPS,.pill.HUMAN{background:#fbe6da;color:var(--warn)}
+.pill.OPTED_OUT,.pill.CLOSED{background:#e6e6f0}
+.chat{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:6px;max-height:52vh}
+.m{max-width:78%;padding:7px 10px;border-radius:10px;white-space:pre-wrap}
+.m.customer{background:#ecebe6;align-self:flex-start}.m.bot{background:#dcefe7;align-self:flex-end}
+.m.agent{background:#fbe6da;align-self:flex-end}.m i{display:block;font-size:11px;color:var(--mute);font-style:normal}
+.meta{padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mute)}
+.meta code{font-size:12px}.empty{padding:40px;color:var(--mute);text-align:center}
+</style>
+</head>
+<body>
+<header><h1>Dellivery NDR desk</h1><small>failed COD deliveries, rescued on chat</small><span id="health"></span></header>
+<section class="kpis" id="kpis"></section>
+<main>
+  <div class="panel">
+    <div class="bar">
+      <select id="state"><option value="">All</option><option>WAITING</option><option>CONFIRMING</option><option>AWAIT_PINCODE</option>
+        <option>AWAIT_SLOT</option><option>HUMAN</option><option>OPS</option><option>RESOLVED</option><option>OPTED_OUT</option><option>CLOSED</option></select>
+      <input id="q" placeholder="Search NDR or AWB" style="flex:1">
+      <button id="newndr" title="Ask the TMS sandbox for a fresh NDR">+ Test NDR</button>
+    </div>
+    <div class="list" id="list"></div>
+  </div>
+  <div class="panel" id="detail"><div class="empty">Pick a conversation to read it or take over.</div></div>
+</main>
+<script>
+const $=s=>document.querySelector(s), api=(p,o)=>fetch(p,o).then(r=>r.ok?r.json():r.text().then(t=>{throw new Error(t)}));
+const post=(p,b)=>api(p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b||{})});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let sel=null;
+async function kpis(){
+  const s=await api('/api/stats');
+  const k=[['Rescued',s.rescued,'main'],['Cost per rescue',s.cost_per_rescue_inr==null?'–':'₹'+s.cost_per_rescue_inr,'main'],
+    ['NDRs',s.total],['Replied',s.replied],['In progress',s.in_progress],['With desk',s.with_desk],['Returned (RTO)',s.rto],
+    ['Opted out',s.opted_out],['Reached < 30 min',s.reached_30min_pct==null?'–':s.reached_30min_pct+'%'],
+    ['Median resolve',s.median_resolve_min==null?'–':s.median_resolve_min+' min'],['Cost per NDR',s.cost_per_ndr_inr==null?'–':'₹'+s.cost_per_ndr_inr],['Total spend','₹'+s.cost_total_inr]];
+  $('#kpis').innerHTML=k.map(([l,v,c])=>`<div class="kpi ${c||''}"><b>${esc(v)}</b><span>${l}</span></div>`).join('');
+  const w=s.worker; $('#health').textContent=`TMS ${s.tms.connected?'connected':'not connected'} · ${s.tms.calls} calls, ${s.tms.retries} retries · writes queued ${s.writes_pending} · AI: ${s.llm}`+(w.last_error?` · error: ${w.last_error}`:'');
+}
+async function list(){
+  const rows=await api(`/api/convs?state=${$('#state').value}&q=${encodeURIComponent($('#q').value)}`);
+  $('#list').innerHTML=rows.map(r=>`<div class="row ${r.ndr_id==sel?'sel':''}" data-id="${esc(r.ndr_id)}">
+    <div><b>${esc(r.name)}</b> · ${esc(r.brand)} <small>${esc(r.lang)}</small></div><span class="pill ${esc(r.state)}">${esc(r.state)}</span>
+    <small>${esc(r.ndr_id)} · ${esc(r.phone)}</small><small>${r.replied?'replied':''}</small></div>`).join('')||'<div class="empty">No conversations yet. The worker polls the TMS every minute.</div>';
+}
+async function detail(){
+  if(!sel)return; const d=await api('/api/convs/'+sel), c=d.conv;
+  const human=c.state==='HUMAN';
+  $('#detail').innerHTML=`<div class="meta"><b>${esc(c.name)}</b> · ${esc(c.brand)} · AWB <code>${esc(c.awb)}</code> · ${esc(c.phone)} · ${esc(c.payment_mode)} ₹${esc(c.cod_amount)}<br>
+    State <span class="pill ${esc(c.state)}">${esc(c.state)}</span> ${c.outcome?'· outcome '+esc(c.outcome):''}
+    ${d.writes.map(w=>`<br>TMS ${esc(w.action)} ${esc(w.payload)} → <b>${esc(w.status)}</b> (key <code>${esc(w.idem_key.slice(0,40))}…</code>)`).join('')}</div>
+    <div class="chat" id="chat">${d.messages.map(m=>`<div class="m ${esc(m.sender)}"><i>${esc(m.sender)} · ${new Date(m.at*1000).toLocaleTimeString()}</i>${esc(m.text)}</div>`).join('')}</div>
+    <div class="bar">${c.state==='OPTED_OUT'?'<span style="color:var(--mute)">Customer said STOP. No more messages.</span>':
+      human?`<input id="msg" placeholder="Type as the desk agent" style="flex:1"><button class="primary" id="send">Send</button><button id="release">Hand back to bot</button>`
+           :`<button class="primary" id="take">Take over</button><button id="tick" title="Fire the no-reply timer now">Fire timer</button>`}
+      <a href="/c/${encodeURIComponent(sel)}" target="_blank" style="margin-left:auto;align-self:center">Customer view ↗</a></div>`;
+  const ch=$('#chat'); ch.scrollTop=ch.scrollHeight;
+  $('#take')&&($('#take').onclick=()=>post(`/api/convs/${sel}/takeover`).then(refresh));
+  $('#release')&&($('#release').onclick=()=>post(`/api/convs/${sel}/release`).then(refresh));
+  $('#tick')&&($('#tick').onclick=()=>post(`/api/convs/${sel}/timeout`).then(refresh));
+  $('#send')&&($('#send').onclick=()=>{const t=$('#msg').value;if(t)post(`/api/convs/${sel}/agent`,{text:t}).then(refresh)});
+}
+function refresh(){kpis();list();if(!document.activeElement||document.activeElement.id!=='msg')detail()}
+$('#list').onclick=e=>{const r=e.target.closest('.row');if(r){sel=r.dataset.id;refresh()}};
+$('#state').onchange=list;$('#q').oninput=list;
+$('#newndr').onclick=()=>post('/api/demo/ndr',{}).then(r=>{sel=r.ndr_id;refresh()}).catch(e=>alert(e.message));
+refresh();setInterval(refresh,4000);
+</script>
+</body>
+</html>

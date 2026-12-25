@@ -1,0 +1,293 @@
+"""Runtime: polls the TMS, runs conversations, executes writes, serves the desk dashboard.
+
+Messages go to a built-in customer chat simulator (/c/{ndr_id}) in this pilot; swapping in a WhatsApp
+BSP means replacing send() and the /api/convs/{id}/customer webhook, nothing else.
+"""
+import datetime as dt
+import json
+import os
+import pathlib
+import statistics
+import threading
+import time
+import traceback
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+
+from . import agent, nlu
+from .store import Store
+from .tms import TMS, TMSError
+
+IST = ZoneInfo("Asia/Kolkata")
+ENV = os.getenv
+POLL_SECONDS = int(ENV("POLL_SECONDS", "60"))
+REMINDER_MIN = float(ENV("REMINDER_MINUTES", "60"))       # no reply this long after our message -> one reminder
+MSG_COST_INR = float(ENV("MSG_COST_INR", "0.12"))         # per business-initiated template message (greeting, reminder)
+OPS_CONTACT = ENV("OPS_CONTACT", "the Dellivery help desk on 1800-000-000")
+STATIC = pathlib.Path(__file__).parent / "static"
+
+store = Store(ENV("DB_PATH", "ndr.db"))
+tms = TMS(ENV("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"), ENV("TMS_API_KEY") or store.get("tms_key"))
+llm = nlu.LLM()
+lock = threading.RLock()  # ponytail: one lock for all conversations; per-conversation locks if this gets busy
+status = {"last_poll": None, "last_error": None, "ingested": 0}
+
+
+def today():
+    return dt.datetime.now(IST).date()
+
+
+def ctx():
+    return agent.Ctx(today(), tms.pincode_ok, llm=llm, ops_contact=OPS_CONTACT,
+                     llm_log=lambda nid, p, u: store.q(
+                         "insert into llm_call(ndr_id,payload,tokens_in,tokens_out,cost_inr,at) values(?,?,?,?,?,?)",
+                         (nid, p, u["tokens_in"], u["tokens_out"], u["cost_inr"], time.time())))
+
+
+def handle(ndr_id, event):
+    """Run one event through the state machine and carry out its effects."""
+    with lock:
+        conv, _ = store.load(ndr_id)
+        if not conv:
+            return
+        effects = agent.step(conv, event, ctx())
+        store.save(conv)
+        billable = int(event[0] in ("start", "timeout"))  # replies inside the 24h service window are free
+        for e in effects:
+            if "send" in e:
+                store.add_msg(ndr_id, "bot", e["send"], billable)
+            if "write" in e:
+                w = e["write"]
+                if w["action"] == "opt_out":  # honour STOP locally at once; the TMS call can follow
+                    store.add_msg(ndr_id, "bot", e["ok"])
+                    e["ok"] = ""
+                store.q("insert or ignore into tms_write(idem_key,ndr_id,action,awb,payload,ok_text,status,at) "
+                        "values(?,?,?,?,?,?,'pending',?)", (w["idempotency_key"], ndr_id, w["action"], w["awb"],
+                                                           json.dumps(w["payload"]), e["ok"], time.time()))
+
+
+def ingest(ndr):
+    if not ndr.get("ndr_id") or store.has(ndr["ndr_id"]):
+        return  # polling + webhook both deliver the same event; first one wins
+    conv = agent.new_conv(ndr)
+    store.insert_conv(conv, ndr)
+    status["ingested"] += 1
+    handle(conv["ndr_id"], ("start",))
+
+
+def flush_writes():
+    """Send queued TMS writes. A write that hit 5xx stays pending and is retried with the SAME key."""
+    for w in store.q("select * from tms_write where status='pending' order by at limit 20"):
+        try:
+            tms.write(w["action"], w["awb"], json.loads(w["payload"]), w["idem_key"])
+        except TMSError as e:
+            store.q("update tms_write set attempts=attempts+1, last_error=? where idem_key=?", (str(e), w["idem_key"]))
+            if e.status != "retries_exhausted" or w["attempts"] >= 5:  # 4xx, or still failing after ~6 rounds
+                store.q("update tms_write set status='failed' where idem_key=?", (w["idem_key"],))
+                if w["action"] == "opt_out":
+                    continue  # still opted out on our side; the desk sees the failed write
+                with lock:
+                    conv, _ = store.load(w["ndr_id"])
+                    conv["state"], conv["outcome"] = "OPS", "write_failed"
+                    store.save(conv)
+                    if w["action"] != "opt_out":
+                        store.add_msg(w["ndr_id"], "bot", agent.say(conv["lang"], "write_failed"))
+            continue
+        store.q("update tms_write set status='done', attempts=attempts+1 where idem_key=?", (w["idem_key"],))
+        if w["ok_text"]:
+            store.add_msg(w["ndr_id"], "bot", w["ok_text"])
+
+
+def run_timers():
+    cutoff = time.time() - REMINDER_MIN * 60
+    for r in store.q("select ndr_id from conv where state in ('WAITING','CONFIRMING','AWAIT_PINCODE','AWAIT_SLOT') "
+                     "and human=0 and last_bot_at < ? and (last_customer_at is null or last_customer_at < last_bot_at)",
+                     (cutoff,)):
+        handle(r["ndr_id"], ("timeout",))
+
+
+def ensure_key():
+    if not tms.key:
+        store.put("tms_key", tms.create_tenant())
+
+
+def poll_once():
+    ensure_key()
+    for ndr in tms.all_open_ndrs():
+        ingest(ndr)
+    status["last_poll"] = time.time()
+
+
+def worker():
+    last_poll = 0
+    while True:
+        try:
+            flush_writes()  # writes first: they matter more than reading the next page
+            if time.time() - last_poll >= POLL_SECONDS:
+                last_poll = time.time()
+                poll_once()
+            run_timers()
+            status["last_error"] = None
+        except Exception as e:  # keep the loop alive; show the error on the dashboard
+            status["last_error"] = f"{type(e).__name__}: {e}"
+            traceback.print_exc()
+        time.sleep(2)
+
+
+app = FastAPI(title="Dellivery NDR rescue")
+
+
+@app.on_event("startup")
+def _start():
+    if ENV("DISABLE_WORKER") != "1":
+        threading.Thread(target=worker, daemon=True).start()
+
+
+@app.get("/")
+def dashboard():
+    return FileResponse(STATIC / "desk.html")
+
+
+@app.get("/c/{ndr_id}")
+def customer_view(ndr_id: str):
+    return FileResponse(STATIC / "customer.html")
+
+
+@app.post("/webhooks/tms")
+async def webhook(req: Request):
+    body = await req.json()
+    ingest(body.get("data") or body.get("ndr") or body)
+    return {"ok": True}
+
+
+def mask(phone):
+    return f"******{phone[-4:]}" if phone else ""
+
+
+@app.get("/api/convs")
+def convs(state: str = "", q: str = "", limit: int = 200):
+    sql, args = "select * from conv where 1=1", []
+    if state:
+        sql += " and state=?"
+        args.append(state)
+    if q:
+        sql += " and (ndr_id like ? or awb like ?)"
+        args += [f"%{q}%"] * 2
+    rows = store.q(sql + " order by coalesce(last_customer_at, created_at) desc limit ?", (*args, limit))
+    out = []
+    for r in rows:
+        d = json.loads(r["data"])
+        out.append({"ndr_id": r["ndr_id"], "awb": r["awb"], "brand": d["brand"], "name": d["name"], "lang": d["lang"],
+                    "phone": mask(r["phone"]), "state": r["state"], "outcome": r["outcome"], "human": r["human"],
+                    "replied": d["replied"], "last": r["last_customer_at"] or r["last_bot_at"]})
+    return out
+
+
+@app.get("/api/convs/{ndr_id}")
+def conv_detail(ndr_id: str):
+    conv, row = store.load(ndr_id)
+    if not conv:
+        raise HTTPException(404)
+    writes = [dict(w) for w in store.q("select action,payload,status,attempts,last_error,idem_key from tms_write where ndr_id=?", (ndr_id,))]
+    return {"conv": {**conv, "full_name": None, "phone": mask(row["phone"])}, "messages": store.msgs(ndr_id), "writes": writes}
+
+
+@app.post("/api/convs/{ndr_id}/customer")
+async def customer_says(ndr_id: str, req: Request):
+    text = (await req.json()).get("text", "").strip()[:1000]
+    if not text or not store.has(ndr_id):
+        raise HTTPException(400)
+    store.add_msg(ndr_id, "customer", text)
+    handle(ndr_id, ("customer", text))
+    return {"ok": True}
+
+
+@app.post("/api/convs/{ndr_id}/takeover")
+def takeover(ndr_id: str):
+    with lock:
+        conv, _ = store.load(ndr_id)
+        if conv["state"] == "OPTED_OUT":
+            raise HTTPException(409, "customer opted out")
+        conv["before_human"], conv["state"] = conv["state"], "HUMAN"
+        store.save(conv)
+        store.q("update conv set human=1 where ndr_id=?", (ndr_id,))
+    return {"ok": True}
+
+
+@app.post("/api/convs/{ndr_id}/release")
+def release(ndr_id: str):
+    with lock:
+        conv, _ = store.load(ndr_id)
+        conv["state"] = "WAITING" if conv.get("before_human") in (None, "OPS", "CLOSED") else conv["before_human"]
+        store.save(conv)
+        store.q("update conv set human=0 where ndr_id=?", (ndr_id,))
+    return {"ok": True}
+
+
+@app.post("/api/convs/{ndr_id}/agent")
+async def agent_says(ndr_id: str, req: Request):
+    text = (await req.json()).get("text", "").strip()[:1000]
+    conv, _ = store.load(ndr_id)
+    if not conv or not text:
+        raise HTTPException(400)
+    if conv["state"] == "OPTED_OUT":
+        raise HTTPException(409, "customer opted out: legal says no more messages")
+    store.add_msg(ndr_id, "agent", text)
+    return {"ok": True}
+
+
+@app.post("/api/convs/{ndr_id}/timeout")
+def fast_forward(ndr_id: str):
+    """Demo only: pretend the reminder timer fired now."""
+    handle(ndr_id, ("timeout",))
+    return {"ok": True}
+
+
+@app.post("/api/demo/ndr")
+async def demo_ndr(req: Request):
+    """Ask the TMS sandbox to create one fresh NDR, then pull it in."""
+    b = await req.json()
+    ensure_key()
+    data = tms._req("POST", "/v1/sandbox/ndr", json={"reason_code": b.get("reason_code", "CUSTOMER_NOT_REACHABLE"),
+                                                       "language": b.get("language", "en"),
+                                                       "customer_name": b.get("customer_name", "Demo Customer")})
+    ndr = data.get("ndr") or data.get("data") or data
+    ingest(ndr)
+    return {"ndr_id": ndr.get("ndr_id")}
+
+
+@app.get("/api/stats")
+def stats():
+    rows = store.q("select state,outcome,human,attempted_at,first_contact_at,resolved_at,last_customer_at from conv")
+    done = {r["ndr_id"] for r in store.q("select ndr_id from tms_write where status='done' and action in ('reattempt','address','payment_mode')")}
+    n = len(rows)
+    by = lambda col, v: sum(1 for r in rows if r[col] == v)
+    msg_cost = (store.q("select count(*) c from msg where billable=1")[0]["c"] or 0) * MSG_COST_INR
+    llm_cost = store.q("select coalesce(sum(cost_inr),0) c from llm_call")[0]["c"]
+    reach = []
+    for r in rows:
+        if r["first_contact_at"] and r["attempted_at"]:
+            try:
+                t = dt.datetime.fromisoformat(r["attempted_at"].replace("Z", "+00:00")).timestamp()
+                reach.append(r["first_contact_at"] - t)
+            except ValueError:
+                pass
+    resolve = [r["resolved_at"] - r["first_contact_at"] for r in rows if r["resolved_at"] and r["first_contact_at"]
+               and r["outcome"] in ("reattempt", "address", "payment_mode")]
+    rescued = len(done)
+    return {
+        "total": n, "replied": sum(1 for r in rows if r["last_customer_at"]),
+        "rescued": rescued, "rto": by("outcome", "rto"), "opted_out": by("state", "OPTED_OUT"),
+        "closed": by("state", "CLOSED"), "with_desk": by("state", "OPS") + by("state", "HUMAN"),
+        "in_progress": sum(1 for r in rows if r["state"] in ("WAITING", "CONFIRMING", "AWAIT_PINCODE", "AWAIT_SLOT")),
+        "reached_30min_pct": round(100 * sum(1 for x in reach if x <= 1800) / len(reach), 1) if reach else None,
+        "median_resolve_min": round(statistics.median(resolve) / 60, 1) if resolve else None,
+        "cost_total_inr": round(msg_cost + llm_cost, 2), "cost_llm_inr": round(llm_cost, 4),
+        "cost_per_rescue_inr": round((msg_cost + llm_cost) / rescued, 2) if rescued else None,
+        "cost_per_ndr_inr": round((msg_cost + llm_cost) / n, 3) if n else None,
+        "llm": llm.model if llm.enabled else "off (rules only)",
+        "tms": {**tms.stats, "connected": bool(tms.key)}, "worker": status,
+        "writes_pending": store.q("select count(*) c from tms_write where status='pending'")[0]["c"],
+    }

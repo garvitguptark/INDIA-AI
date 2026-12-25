@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Customer chat (simulator)</title>
+<style>
+body{margin:0;font:15px/1.45 system-ui,sans-serif;background:#e8e6df;display:flex;justify-content:center}
+.phone{width:min(400px,100vw);height:100vh;display:flex;flex-direction:column;background:#efeae2}
+.top{background:#1f6f5c;color:#fff;padding:12px 14px}.top small{display:block;opacity:.8}
+.chat{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:6px}
+.m{max-width:80%;padding:7px 10px;border-radius:9px;white-space:pre-wrap;background:#fff;align-self:flex-start}
+.m.customer{background:#d9fdd3;align-self:flex-end}
+form{display:flex;gap:6px;padding:8px;background:#f0f0f0}input{flex:1;font:inherit;padding:9px 12px;border:0;border-radius:20px}
+button{font:inherit;border:0;border-radius:20px;padding:0 16px;background:#1f6f5c;color:#fff}
+.hint{font-size:12px;color:#555;padding:4px 12px}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="top"><b>Dellivery</b><small>Simulated customer phone. Type as the customer.</small></div>
+  <div class="chat" id="chat"></div>
+  <div class="hint">Try: "kal shaam aa jao", "पता गलत है…", "UPI link bhej do", "STOP"</div>
+  <form id="f"><input id="t" placeholder="Message" autocomplete="off"><button>Send</button></form>
+</div>
+<script>
+const id=decodeURIComponent(location.pathname.split('/').pop());
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let n=-1;
+async function load(){
+  const d=await fetch('/api/convs/'+encodeURIComponent(id)).then(r=>r.json());
+  if(d.messages.length===n)return; n=d.messages.length;
+  const c=document.getElementById('chat');
+  c.innerHTML=d.messages.map(m=>`<div class="m ${m.sender==='customer'?'customer':''}">${esc(m.text)}</div>`).join('');
+  c.scrollTop=c.scrollHeight;
+}
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const t=document.getElementById('t');if(!t.value.trim())return;
+  await fetch(`/api/convs/${encodeURIComponent(id)}/customer`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:t.value})});
+  t.value='';load()};
+load();setInterval(load,2000);
+</script>
+</body>
+</html>
