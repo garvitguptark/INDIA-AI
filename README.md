@@ -171,6 +171,7 @@ no-reply timer for a demo.
 | `OPS_CONTACT` | placeholder | what abusive customers are told |
 | `DB_PATH` | `ndr.db` | SQLite file |
 | `DEMO_MODE` | off | `1` = skip the sandbox and run the bundled pack NDRs on a simulated, deliberately flaky TMS |
+| `SIMULATE_CUSTOMERS` | 1 | the sandbox has no real customers, so replay the pack's 300 test chats as their replies (marked "simulated" in the chat). `0` to turn off |
 | `TENANT_TRIES` | 3 | sandbox tenant attempts before falling back to the offline demo |
 
 **If the sandbox is down:** after `TENANT_TRIES` failed tenant creations the service switches to an
@@ -183,6 +184,7 @@ shows `"mode"`. The bot, retries, idempotency and dashboard are the same code ei
 
 ## Limits and what I'd do next
 
+- The desk UI follows the [unslop](https://github.com/heydamir/unslop) rules (by Damir Sokolovsky, CC BY 4.0): graphite chrome, one accent, colour only for outcomes, and a route line per conversation from failed attempt to written-in-TMS.
 - Messages go to a built-in customer simulator. A WhatsApp BSP replaces `send` and one webhook.
 - SQLite and one process. Fine for a pilot desk; Postgres and a shared rate limiter for more workers.
 - The desk dashboard has no login. It masks phone numbers, but a real deploy needs SSO.

@@ -9,7 +9,7 @@ create table if not exists conv (
   ndr_id text primary key, awb text, phone text, attempted_at text, created_at real,
   first_contact_at real, last_bot_at real, last_customer_at real, resolved_at real,
   state text, outcome text, human integer default 0, data text);
-create table if not exists msg (id integer primary key, ndr_id text, sender text, text text, at real, billable integer default 0);
+create table if not exists msg (id integer primary key, ndr_id text, sender text, text text, at real, billable integer default 0, sim integer default 0);
 create table if not exists tms_write (idem_key text primary key, ndr_id text, action text, awb text, payload text,
   ok_text text, status text, attempts integer default 0, last_error text, at real);
 create table if not exists llm_call (id integer primary key, ndr_id text, payload text, tokens_in int, tokens_out int, cost_inr real, at real);
@@ -58,9 +58,9 @@ class Store:
         self.q("update conv set state=?, outcome=?, data=?, resolved_at=coalesce(resolved_at, ?) where ndr_id=?",
                (conv["state"], conv.get("outcome"), json.dumps(conv), resolved, conv["ndr_id"]))
 
-    def add_msg(self, ndr_id, sender, text, billable=0):
+    def add_msg(self, ndr_id, sender, text, billable=0, sim=0):
         now = time.time()
-        self.q("insert into msg(ndr_id,sender,text,at,billable) values(?,?,?,?,?)", (ndr_id, sender, text, now, billable))
+        self.q("insert into msg(ndr_id,sender,text,at,billable,sim) values(?,?,?,?,?,?)", (ndr_id, sender, text, now, billable, sim))
         col = {"bot": "last_bot_at", "agent": "last_bot_at", "customer": "last_customer_at"}.get(sender)
         if col:
             self.q(f"update conv set {col}=? where ndr_id=?", (now, ndr_id))
@@ -68,4 +68,4 @@ class Store:
             self.q("update conv set first_contact_at=coalesce(first_contact_at, ?) where ndr_id=?", (now, ndr_id))
 
     def msgs(self, ndr_id):
-        return [dict(r) for r in self.q("select sender,text,at from msg where ndr_id=? order by id", (ndr_id,))]
+        return [dict(r) for r in self.q("select sender,text,at,sim from msg where ndr_id=? order by id", (ndr_id,))]

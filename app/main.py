@@ -4,6 +4,7 @@ Messages go to a built-in customer chat simulator (/c/{ndr_id}) in this pilot; s
 BSP means replacing send() and the /api/convs/{id}/customer webhook, nothing else.
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import pathlib
@@ -16,6 +17,8 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 
+NO_CACHE = {"Cache-Control": "no-store"}
+
 from . import agent, nlu
 from .store import Store
 from .tms import TMS, TMSError
@@ -25,6 +28,7 @@ ENV = os.getenv
 POLL_SECONDS = int(ENV("POLL_SECONDS", "60"))
 POLL_PAGES = int(ENV("POLL_PAGES", "8"))  # pages per cycle: 2,000 NDRs = 40 pages, and we only get 30 calls/min
 REMINDER_MIN = float(ENV("REMINDER_MINUTES", "60"))       # no reply this long after our message -> one reminder
+SIMULATE = ENV("SIMULATE_CUSTOMERS", "1") == "1"          # sandbox has no real customers: replay the pack's chats
 MSG_COST_INR = float(ENV("MSG_COST_INR", "0.12"))         # per business-initiated template message (greeting, reminder)
 OPS_CONTACT = ENV("OPS_CONTACT", "the Dellivery help desk on 1800-000-000")
 STATIC = pathlib.Path(__file__).parent / "static"
@@ -33,7 +37,7 @@ store = Store(ENV("DB_PATH", "ndr.db"))
 tms = TMS(ENV("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"), ENV("TMS_API_KEY") or store.get("tms_key"))
 llm = nlu.LLM()
 lock = threading.RLock()  # ponytail: one lock for all conversations; per-conversation locks if this gets busy
-status = {"mode": "connecting", "phase": "starting", "last_poll": None, "last_error": None, "ingested": 0, "next_page": 1,
+status = {"simulated_customers": SIMULATE, "mode": "connecting", "phase": "starting", "last_poll": None, "last_error": None, "ingested": 0, "next_page": 1,
           "ndr_fields": None}
 
 
@@ -125,7 +129,53 @@ def offline_demo(reason):
         n["attempted_at"] = (now - dt.timedelta(minutes=5 + i % 20)).isoformat()  # fresh, like the sandbox does
         ndrs.append(n)
     tms.s, tms.key = FakeTMS(fail_rate=0.1, ndrs=ndrs[:int(ENV("DEMO_NDRS", "200"))]), "offline-demo"
+    tms.rpm = 600  # the simulated TMS is in-process; the 30/min limit protects the real sandbox only
+    global REMINDER_MIN
+    if not ENV("REMINDER_MINUTES"):
+        REMINDER_MIN = 3  # so a demo shows the reminder and the desk hand-off within minutes
     status["mode"] = f"OFFLINE DEMO: pack NDRs on a simulated TMS ({reason})"
+
+
+# ---------- simulated customers ----------
+SCRIPTS = {}
+
+
+def _scripts():
+    if not SCRIPTS:
+        for line in open(pathlib.Path(__file__).parents[1] / "data/sample_conversations.jsonl", encoding="utf-8"):
+            r = json.loads(line)
+            SCRIPTS.setdefault(r["language"], []).append(r["customer_turns"])
+            SCRIPTS.setdefault("any", []).append(r["customer_turns"])
+    return SCRIPTS
+
+
+def script_for(conv):
+    """Deterministic pick of a pack test chat for this NDR, in its language when the NDR has one."""
+    pool = _scripts().get(conv["lang"]) or _scripts()["any"]
+    h = int(hashlib.sha1(conv["ndr_id"].encode()).hexdigest(), 16)
+    return pool[h % len(pool)], 10 + h % 150  # first reply 10s to ~2.5 min after our greeting
+
+
+def simulate_customers(limit=4):
+    """Post the next scripted customer turn where the bot is waiting. Marked sim=1 in the message log."""
+    if not SIMULATE:
+        return
+    now = time.time()
+    rows = store.q("select ndr_id, last_bot_at, last_customer_at from conv where human=0 and state in "
+                   "('WAITING','CONFIRMING','AWAIT_PINCODE','AWAIT_SLOT') and last_bot_at is not null "
+                   "and (last_customer_at is null or last_customer_at < last_bot_at) order by last_bot_at limit 200")
+    sent = 0
+    for r in rows:
+        conv, _ = store.load(r["ndr_id"])
+        turns, delay = script_for(conv)
+        done = len([m for m in store.msgs(r["ndr_id"]) if m["sender"] == "customer"])
+        if done >= len(turns) or now - r["last_bot_at"] < (delay if done == 0 else 8):
+            continue
+        store.add_msg(r["ndr_id"], "customer", turns[done], sim=1)
+        handle(r["ndr_id"], ("customer", turns[done]))
+        sent += 1
+        if sent >= limit:
+            return
 
 
 def ensure_key():
@@ -172,6 +222,7 @@ def worker():
                 last_poll = time.time()
                 poll_once()
             run_timers()
+            simulate_customers()
             status["last_error"] = None
         except Exception as e:  # keep the loop alive; show the error on the dashboard
             status["last_error"] = f"{type(e).__name__}: {e}"[:400]
@@ -191,12 +242,12 @@ def _start():
 
 @app.get("/")
 def dashboard():
-    return FileResponse(STATIC / "desk.html")
+    return FileResponse(STATIC / "desk.html", headers=NO_CACHE)
 
 
 @app.get("/c/{ndr_id}")
 def customer_view(ndr_id: str):
-    return FileResponse(STATIC / "customer.html")
+    return FileResponse(STATIC / "customer.html", headers=NO_CACHE)
 
 
 @app.post("/webhooks/tms")
@@ -219,13 +270,17 @@ def convs(state: str = "", q: str = "", limit: int = 200):
     if q:
         sql += " and (ndr_id like ? or awb like ?)"
         args += [f"%{q}%"] * 2
-    rows = store.q(sql + " order by coalesce(last_customer_at, created_at) desc limit ?", (*args, limit))
+    sql = sql.replace("select *", "select *, (select text from msg m where m.ndr_id=conv.ndr_id order by id desc limit 1) last_text,"
+                      " (select sender from msg m where m.ndr_id=conv.ndr_id order by id desc limit 1) last_sender", 1)
+    rows = store.q(sql + " order by max(coalesce(last_customer_at,0), coalesce(last_bot_at,0), created_at) desc limit ?",
+                   (*args, limit))
     out = []
     for r in rows:
         d = json.loads(r["data"])
         out.append({"ndr_id": r["ndr_id"], "awb": r["awb"], "brand": d["brand"], "name": d["name"], "lang": d["lang"],
                     "phone": mask(r["phone"]), "state": r["state"], "outcome": r["outcome"], "human": r["human"],
-                    "replied": d["replied"], "last": r["last_customer_at"] or r["last_bot_at"]})
+                    "replied": d["replied"], "last": max(r["last_customer_at"] or 0, r["last_bot_at"] or 0) or r["created_at"],
+                    "last_text": (r["last_text"] or "")[:90], "last_sender": r["last_sender"]})
     return out
 
 

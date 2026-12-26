@@ -97,7 +97,7 @@ def step(conv: dict, event: tuple, ctx: Ctx) -> list:
     # Answers to our own questions.
     if st == "CONFIRMING" and intent == "affirm":
         a, p = pend["action"], pend["payload"]
-        conv["state"], conv["pending"] = "RESOLVED", None
+        conv["state"], conv["pending"], conv["outcome"] = "RESOLVED", None, a
         if a == "reattempt":
             d = dt.date.fromisoformat(p["date"])
             return [_write(conv, a, p, "done_reattempt", brand=conv["brand"], date=d, slot=p["slot"])]
