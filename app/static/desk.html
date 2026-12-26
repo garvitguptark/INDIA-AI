@@ -6,14 +6,16 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-/* Direction: a dispatch desk for a courier's night shift. Graphite chrome, one green accent (delivered),
-   colour only where it means an outcome. Signature: the route line, failed attempt to written-to-TMS. */
+/* Direction: the NDR desk on a night shift. Ink-dark console, sodium amber marks a rescue (the one number that matters),
+   coral what needs a human, blue live chats, mauve stopped, no green, colour only where it means an outcome. Signature: the route line, failed attempt to written-to-TMS. */
 :root{
-  --bg:#fafafa;--card:#fff;--raised:#f4f4f5;--ink:#171717;--ink2:#525252;--mute:#737373;--line:rgba(23,23,23,.08);
-  --accent:#0f6b55;--accent-soft:#e6f2ee;
-  --ok:#16794f;--ok-soft:#e5f3ec;--warn:#a8550f;--warn-soft:#fbf0e4;--bad:#b42f2a;--bad-soft:#fbe9e8;
-  --info:#2c5aa8;--info-soft:#e8eef9;--grey:#a3a3a3;--grey-soft:#f0f0f0;--violet:#5f45a8;--violet-soft:#efebf9;
-  --ease:cubic-bezier(.23,1,.32,1);--shadow:0 1px 2px rgba(0,0,0,.05)
+  color-scheme:dark;
+  --bg:#0a0c10;--card:#10131a;--raised:#171b24;--deep:#07080c;--ink:#eef0f5;--ink2:#a3a9b8;--mute:#7a8296;
+  --line:rgba(238,240,245,.08);--line2:rgba(238,240,245,.14);
+  --accent:#f2a93b;--accent-ink:#1a1206;--accent-soft:rgba(242,169,59,.12);
+  --ok:#f2a93b;--ok-soft:rgba(242,169,59,.13);--warn:#ff7b5c;--warn-soft:rgba(255,123,92,.13);--bad:#b48ae6;--bad-soft:rgba(180,138,230,.13);
+  --info:#7aa2f7;--info-soft:rgba(122,162,247,.12);--grey:#4a5163;--grey-soft:rgba(238,240,245,.06);--violet:#b19cf6;--violet-soft:rgba(177,156,246,.12);
+  --ease:cubic-bezier(.23,1,.32,1);--shadow:none
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
@@ -23,15 +25,17 @@ button,input{font:inherit;color:inherit}
 svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
-.top{display:flex;align-items:center;gap:12px;height:56px;padding:0 24px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.top{display:flex;align-items:center;gap:12px;height:56px;padding:0 24px;background:var(--deep);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:16px}
-.logo .mark{width:24px;height:24px;border-radius:6px;background:var(--ink);color:#fff;display:grid;place-items:center}
+.logo .mark{width:24px;height:24px;border-radius:6px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center}
 .logo .mark svg{width:14px;height:14px;stroke-width:2}
 .top .sub{color:var(--mute);font-size:13px}
 .mode{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2)}
+.clock{padding-left:12px;margin-left:4px;border-left:1px solid var(--line2);color:var(--mute)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--grey)}
 .dot.live{background:var(--ok)}.dot.demo{background:var(--warn)}
-.banner{margin:16px 24px 0;padding:12px 16px;border-radius:10px;background:var(--warn-soft);color:#6e3a0b;font-size:13px;display:none;border:1px solid rgba(168,85,15,.12)}
+.banner{margin:16px 24px 0;padding:12px 16px;border-radius:10px;background:var(--raised);color:var(--ink2);font-size:13px;display:none;border:1px solid var(--line);border-left:2px solid var(--accent)}
+.banner b{color:var(--ink)}
 .banner b{font-weight:500}
 
 .wrap{padding:24px;display:grid;gap:16px;max-width:1600px;margin:0 auto}
@@ -40,10 +44,10 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .hero{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .kpi{padding:16px 20px}
 .kpi .label{font-size:13px;color:var(--ink2)}
-.kpi .value{font-size:32px;line-height:40px;font-weight:500;letter-spacing:-.02em;margin-top:4px}
+.kpi .value{font-family:"Geist Mono",monospace;font-size:32px;line-height:40px;font-weight:500;letter-spacing:-.03em;margin-top:8px}
 .kpi .foot{font-size:12px;line-height:16px;color:var(--mute);margin-top:4px}
-.kpi.good .value{color:var(--ok)}.kpi.bad .value{color:var(--bad)}
-.target{height:4px;border-radius:2px;background:var(--grey-soft);margin-top:8px;overflow:hidden}
+.kpi.good .value{color:var(--ok)}.kpi.bad .value{color:var(--warn)}
+.target{height:4px;border-radius:2px;background:var(--raised);margin-top:8px;overflow:hidden}
 .target i{display:block;height:100%;background:var(--ok);border-radius:2px;transition:transform .5s var(--ease);transform-origin:left}
 
 .outcomes{padding:20px}
@@ -63,21 +67,21 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .tools{padding:12px;border-bottom:1px solid var(--line);display:grid;gap:12px}
 .search{display:flex;gap:8px}
 .field{flex:1;display:flex;align-items:center;gap:8px;padding:0 12px;height:36px;border:1px solid var(--line);border-radius:8px;background:var(--raised);color:var(--mute);transition:border-color .15s var(--ease),background-color .15s var(--ease)}
-.field:focus-within{border-color:var(--accent);background:#fff}
+.field:focus-within{border-color:var(--line2);background:var(--deep)}
 .field input{flex:1;border:0;background:none;outline:none;color:var(--ink);min-width:0}
-.btn{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer;white-space:nowrap;transition:background-color .15s var(--ease),transform .16s var(--ease)}
+.btn{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--raised);cursor:pointer;white-space:nowrap;transition:background-color .15s var(--ease),transform .16s var(--ease)}
 .btn:active{transform:scale(.97)}
-.btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
-@media (hover:hover) and (pointer:fine){.btn:hover{background:var(--raised)}.btn.primary:hover{background:#2a2a2a}.legend button:hover .n,.legend button:hover{color:var(--ink)}.row:hover{background:var(--raised)}.chip:hover{border-color:rgba(23,23,23,.2)}}
+.btn.primary{background:var(--ink);border-color:var(--ink);color:var(--bg);box-shadow:inset 0 1px 0 rgba(255,255,255,.4)}
+@media (hover:hover) and (pointer:fine){.btn:hover{background:#1f2430}.btn.primary:hover{background:#ffffff}.legend button:hover .n,.legend button:hover{color:var(--ink)}.row:hover{background:rgba(238,240,245,.03)}.chip:hover{border-color:var(--line2);color:var(--ink)}}
 .chips{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
-.chip{height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--line);background:#fff;font-size:12px;cursor:pointer;white-space:nowrap;color:var(--ink2);transition:background-color .15s var(--ease),color .15s var(--ease)}
-.chip.on{background:var(--ink);border-color:var(--ink);color:#fff}
+.chip{height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--line);background:transparent;font-size:12px;cursor:pointer;white-space:nowrap;color:var(--ink2);transition:background-color .15s var(--ease),color .15s var(--ease)}
+.chip.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .chip .c{font-family:"Geist Mono",monospace;opacity:.6;margin-left:6px}
 
 .list{overflow:auto;flex:1}
 .row{display:grid;grid-template-columns:32px 1fr auto;gap:4px 12px;padding:12px;border-bottom:1px solid var(--line);cursor:pointer;transition:background-color .12s var(--ease)}
-.row.sel{background:var(--accent-soft)}
-.av{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-weight:500;font-size:13px;grid-row:span 2}
+.row.sel{background:var(--raised);box-shadow:inset 2px 0 0 var(--accent)}
+.av{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;font-weight:500;font-size:13px;grid-row:span 2}
 .row .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 .row .who small{font-weight:400;color:var(--mute);font-size:13px}
 .row .time{font-size:12px;color:var(--mute);text-align:right}
@@ -88,7 +92,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .t-ok{background:var(--ok-soft);color:var(--ok)}.t-warn{background:var(--warn-soft);color:var(--warn)}
 .t-bad{background:var(--bad-soft);color:var(--bad)}.t-info{background:var(--info-soft);color:var(--info)}
 .t-grey{background:var(--grey-soft);color:var(--ink2)}.t-violet{background:var(--violet-soft);color:var(--violet)}
-.lang{font-family:"Geist Mono",monospace;font-size:11px;padding:0 4px;border-radius:4px;background:var(--grey-soft);color:var(--ink2);margin-left:6px}
+.lang{font-family:"Geist Mono",monospace;font-size:11px;padding:0 4px;border-radius:4px;border:1px solid var(--line2);color:var(--ink2);margin-left:6px}
 
 .detail-in{animation:rise .3s var(--ease) both}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
@@ -101,26 +105,26 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 /* signature: the route line */
 .route{display:flex;align-items:center;font-size:12px;color:var(--mute)}
 .route .stop{display:flex;align-items:center;gap:6px;white-space:nowrap}
-.route .stop i{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--grey);background:#fff;flex:none}
-.route .stop.on{color:var(--ink2)}.route .stop.on i{border-color:var(--accent);background:var(--accent)}
+.route .stop i{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--grey);background:var(--card);flex:none}
+.route .stop.on{color:var(--ink2)}.route .stop.on i{border-color:var(--ok);background:var(--ok)}
 .route .stop.bad i{border-color:var(--bad);background:var(--bad)}
 .route .leg{flex:1;min-width:12px;height:0;border-top:1.5px dashed var(--grey);margin:0 8px}
-.route .leg.on{border-top:1.5px solid var(--accent)}
+.route .leg.on{border-top:1.5px solid var(--ok)}
 
 .writes{display:flex;flex-wrap:wrap;gap:8px}
 .write{display:inline-flex;align-items:center;gap:8px;font-size:12px;padding:4px 8px 4px 4px;border-radius:8px;border:1px solid var(--line);background:var(--raised)}
 .write code{font-family:"Geist Mono",monospace;font-size:11px;color:var(--mute)}
 .back{display:none}
-.chat{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
+.chat{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:8px;background:var(--deep)}
 .msg{max-width:min(76%,520px);padding:8px 12px;border-radius:12px;white-space:pre-wrap}
 .msg .by{display:block;font-size:11px;line-height:16px;color:var(--mute)}
 .msg .en{display:block;margin-top:4px;padding-top:4px;border-top:1px solid var(--line);font-size:12px;line-height:16px;color:var(--mute)}
 .msg .en::before{content:"English: ";color:var(--ink2)}
-.msg.customer{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
-.msg.bot{align-self:flex-end;background:var(--accent-soft);border-bottom-right-radius:4px}
+.msg.customer{align-self:flex-start;background:var(--raised);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg.bot{align-self:flex-end;background:#18202f;border-bottom-right-radius:4px}
 .msg.agent{align-self:flex-end;background:var(--violet-soft);border-bottom-right-radius:4px}
 .actions{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap}
-.actions .field{background:#fff}
+.actions .field{background:var(--deep)}
 .actions .note{color:var(--mute);font-size:13px}
 .actions a{margin-left:auto;font-size:13px;color:var(--ink2);display:inline-flex;align-items:center;gap:4px;text-decoration:none;border-radius:4px}
 .actions a:hover{color:var(--ink)}
@@ -142,7 +146,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 <header class="top">
   <div class="logo"><span class="mark"><svg class="i" viewBox="0 0 24 24"><path d="M3 17h2l2-9h10l2 9h2"/><circle cx="8" cy="18" r="2"/><circle cx="16" cy="18" r="2"/></svg></span>Dellivery desk</div>
   <span class="sub">Failed cash-on-delivery shipments, rescued on chat</span>
-  <div class="mode"><span class="dot" id="dot"></span><span id="modetext">Connecting</span></div>
+  <div class="mode"><span class="dot" id="dot"></span><span id="modetext">Connecting</span><span class="clock mono" id="clock" title="India time"></span></div>
 </header>
 <div class="banner" id="banner"></div>
 
@@ -227,7 +231,7 @@ async function kpis(){
     ['Cost per rescue',rupee(cpr),'target under ₹10',cpr==null?'':cpr<10?'good':'bad',cpr==null?null:Math.min(1,cpr/10)],
     ['Customers who replied',pct(s.replied,n),`${s.replied} of ${n}`],
     ['Reached within 30 min',s.reached_30min_pct==null?'–':s.reached_30min_pct+'%','from failed attempt to first message'],
-  ].map(([l,v,f,c,t])=>`<div class="card kpi ${c||''}"><div class="label">${l}</div><div class="value num">${esc(v)}</div>${t==null?'':`<div class="target" title="share of the ₹10 budget used"><i style="transform:scaleX(${t});background:${t<1?'var(--ok)':'var(--bad)'}"></i></div>`}<div class="foot">${f}</div></div>`).join('');
+  ].map(([l,v,f,c,t])=>`<div class="card kpi ${c||''}"><div class="label">${l}</div><div class="value num">${esc(v)}</div>${t==null?'':`<div class="target" title="share of the ₹10 budget used"><i style="transform:scaleX(${t});background:${t<1?'var(--ok)':'var(--warn)'}"></i></div>`}<div class="foot">${f}</div></div>`).join('');
 
   const seg=[['Rescued',s.rescued,'var(--ok)','rescued'],['Returned',s.rto,'var(--grey)','rto'],['In conversation',s.in_progress,'var(--info)','live'],
     ['Needs desk',s.with_desk,'var(--warn)','desk'],['Opted out / closed',s.opted_out+s.closed,'var(--bad)','stopped']];
@@ -289,6 +293,8 @@ $('#chips').onclick=e=>{const c=e.target.closest('.chip');if(c){group=c.dataset.
 $('#legend').onclick=e=>{const c=e.target.closest('button');if(c){group=c.dataset.g;list()}};
 $('#q').oninput=list;
 $('#newndr').onclick=()=>post('/api/demo/ndr',{}).then(r=>{sel=r.ndr_id;$('#main').classList.add('detail-open');refresh()}).catch(e=>alert(e.message));
+const tick=()=>$('#clock').textContent=new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:false})+' IST';
+tick();setInterval(tick,15000);
 refresh();setInterval(refresh,4000);
 </script>
 </body>
