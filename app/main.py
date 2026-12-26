@@ -23,6 +23,7 @@ from .tms import TMS, TMSError
 IST = ZoneInfo("Asia/Kolkata")
 ENV = os.getenv
 POLL_SECONDS = int(ENV("POLL_SECONDS", "60"))
+POLL_PAGES = int(ENV("POLL_PAGES", "8"))  # pages per cycle: 2,000 NDRs = 40 pages, and we only get 30 calls/min
 REMINDER_MIN = float(ENV("REMINDER_MINUTES", "60"))       # no reply this long after our message -> one reminder
 MSG_COST_INR = float(ENV("MSG_COST_INR", "0.12"))         # per business-initiated template message (greeting, reminder)
 OPS_CONTACT = ENV("OPS_CONTACT", "the Dellivery help desk on 1800-000-000")
@@ -32,7 +33,8 @@ store = Store(ENV("DB_PATH", "ndr.db"))
 tms = TMS(ENV("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"), ENV("TMS_API_KEY") or store.get("tms_key"))
 llm = nlu.LLM()
 lock = threading.RLock()  # ponytail: one lock for all conversations; per-conversation locks if this gets busy
-status = {"last_poll": None, "last_error": None, "ingested": 0}
+status = {"phase": "starting", "last_poll": None, "last_error": None, "ingested": 0, "next_page": 1,
+          "ndr_fields": None}
 
 
 def today():
@@ -69,6 +71,10 @@ def handle(ndr_id, event):
 
 
 def ingest(ndr):
+    if not isinstance(ndr, dict):
+        return
+    if not ndr.get("ndr_id") and ndr.get("id"):
+        ndr = {**ndr, "ndr_id": ndr["id"]}
     if not ndr.get("ndr_id") or store.has(ndr["ndr_id"]):
         return  # polling + webhook both deliver the same event; first one wins
     conv = agent.new_conv(ndr)
@@ -110,14 +116,27 @@ def run_timers():
 
 def ensure_key():
     if not tms.key:
+        status["phase"] = "creating sandbox tenant (can take a minute)"
         store.put("tms_key", tms.create_tenant())
 
 
 def poll_once():
+    """Read up to POLL_PAGES pages, resuming where the last cycle stopped, so polling never eats the
+    whole 30/min budget that writes and pincode checks also need."""
     ensure_key()
-    for ndr in tms.all_open_ndrs():
-        ingest(ndr)
+    status["phase"] = "polling NDR feed"
+    for _ in range(POLL_PAGES):
+        page = status["next_page"]
+        items = tms.ndr_page(page)
+        if items and not status["ndr_fields"]:
+            status["ndr_fields"] = sorted(items[0]) if isinstance(items[0], dict) else type(items[0]).__name__
+        for ndr in items:
+            ingest(ndr)
+        status["next_page"] = page + 1 if len(items) >= 50 else 1
+        if status["next_page"] == 1:
+            break
     status["last_poll"] = time.time()
+    status["phase"] = "running"
 
 
 def worker():
@@ -131,7 +150,8 @@ def worker():
             run_timers()
             status["last_error"] = None
         except Exception as e:  # keep the loop alive; show the error on the dashboard
-            status["last_error"] = f"{type(e).__name__}: {e}"
+            status["last_error"] = f"{type(e).__name__}: {e}"[:400]
+            last_poll = time.time() - POLL_SECONDS + 20  # retry in ~20s, not on every 2s tick
             traceback.print_exc()
         time.sleep(2)
 

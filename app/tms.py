@@ -22,12 +22,13 @@ class TMSError(Exception):
 
 
 class TMS:
-    def __init__(self, base, key=None, session=None, rpm=30, retries=6, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, base, key=None, session=None, rpm=30, retries=6, sleep=time.sleep, clock=time.monotonic, timeout=60):
         self.base, self.key, self.rpm, self.retries = base.rstrip("/"), key, rpm, retries
         self.s = session or requests.Session()
         self.sleep, self.clock = sleep, clock
         self._calls, self._lock = deque(), threading.Lock()
-        self.stats = {"calls": 0, "retries": 0, "errors": 0}
+        self.timeout = timeout  # the sandbox is slow; 20s was too short in production
+        self.stats = {"calls": 0, "retries": 0, "errors": 0, "last_failure": None}
 
     def _throttle(self):
         with self._lock:  # ponytail: one key, one process; use a shared limiter (Redis) if we run >1 worker
@@ -40,10 +41,16 @@ class TMS:
                     return
                 self.sleep(60 - (now - self._calls[0]) + 0.05)
 
-    def _req(self, method, path, json=None, params=None, idem=None):
+    def _fail(self, what):
+        self.stats["retries"] += 1
+        self.stats["last_failure"] = f"{time.strftime('%H:%M:%S')} {what}"[:300]
+
+    def _req(self, method, path, json=None, params=None, idem=None, timeout=None):
         if method != "GET" and not idem and not path.startswith("/v1/sandbox"):
             raise ValueError("refusing to write to the TMS without an Idempotency-Key")
-        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+        headers = {"User-Agent": "dellivery-ndr-rescue/1.0", "Accept": "application/json"}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
         if idem:
             headers["Idempotency-Key"] = idem
         for attempt in range(self.retries):
@@ -51,33 +58,42 @@ class TMS:
             self.stats["calls"] += 1
             wait = min(30, 2 ** attempt) * (0.5 + random.random())
             try:
-                r = self.s.request(method, self.base + path, json=json, params=params, headers=headers, timeout=20)
-            except requests.RequestException:
-                self.stats["retries"] += 1
+                r = self.s.request(method, self.base + path, json=json, params=params, headers=headers,
+                                   timeout=timeout or self.timeout)
+            except requests.RequestException as e:
+                self._fail(f"{method} {path}: {type(e).__name__}")
                 self.sleep(wait)
                 continue
             if r.status_code == 429:
-                self.stats["retries"] += 1
-                self.sleep(float(r.headers.get("Retry-After") or wait))
+                self._fail(f"{method} {path}: 429")
+                try:
+                    ra = float(r.headers.get("Retry-After") or wait)
+                except ValueError:
+                    ra = wait
+                self.sleep(min(ra, 60))
                 continue
             if r.status_code >= 500:
-                self.stats["retries"] += 1
+                self._fail(f"{method} {path}: {r.status_code} {r.text[:120]}")
                 self.sleep(wait)
                 continue
             if r.status_code >= 400:
                 self.stats["errors"] += 1
+                self.stats["last_failure"] = f"{method} {path}: {r.status_code} {r.text[:200]}"
                 raise TMSError(r.status_code, r.text)
             return r.json() if r.content else {}
         self.stats["errors"] += 1
-        raise TMSError("retries_exhausted")
+        raise TMSError("retries_exhausted", self.stats["last_failure"])
 
     # ---- sandbox ----
     def create_tenant(self, name="ndr-rescue-pilot"):
-        data = self._req("POST", "/v1/sandbox/tenants", json={"name": name})
-        self.key = next((data[k] for k in ("api_key", "key", "token", "apiKey") if data.get(k)), None) \
-            or (data.get("tenant") or {}).get("api_key")
+        # Creating a tenant seeds 2,000 NDRs, so give it time, and send a key so a retry
+        # after a timeout doesn't create a second tenant (if the sandbox honours it here).
+        data = self._req("POST", "/v1/sandbox/tenants", json={"name": name}, idem=f"tenant:{name}", timeout=180)
+        nested = data.get("tenant") or data.get("data") or {}
+        self.key = next((d[k] for d in (data, nested) if isinstance(d, dict)
+                         for k in ("api_key", "key", "token", "apiKey", "access_token", "secret") if d.get(k)), None)
         if not self.key:
-            raise TMSError("no_key_in_response", data)
+            raise TMSError("no_key_in_response", list(data))  # field names only, never values
         return self.key
 
     # ---- reads ----
@@ -87,14 +103,6 @@ class TMS:
             return data
         return next((data[k] for k in ("data", "items", "ndrs", "results", "events") if isinstance(data.get(k), list)), [])
 
-    def all_open_ndrs(self, per_page=50, max_pages=200):
-        page = 1
-        while page <= max_pages:
-            items = self.ndr_page(page, per_page=per_page)
-            yield from items
-            if len(items) < per_page:
-                return
-            page += 1
 
     def pincode_ok(self, pincode):
         if not (len(pincode) == 6 and pincode.isdigit() and pincode[0] != "0"):

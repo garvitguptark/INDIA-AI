@@ -165,6 +165,7 @@ no-reply timer for a demo.
 | `TMS_BASE_URL` | the sandbox | |
 | `TMS_API_KEY` | created on first run | set it to keep one tenant across restarts |
 | `POLL_SECONDS` | 60 | feed poll interval (well inside the 30-minute reach target) |
+| `POLL_PAGES` | 8 | feed pages read per cycle, so polling leaves rate-limit room for writes |
 | `REMINDER_MINUTES` | 60 | no reply this long: one reminder; again: hand to desk |
 | `MSG_COST_INR` | 0.12 | per business-initiated message |
 | `OPS_CONTACT` | placeholder | what abusive customers are told |

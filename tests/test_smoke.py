@@ -18,6 +18,8 @@ ndrs = [{"ndr_id": f"N{i}", "awb": f"AWB{i}", "brand": "boAt", "payment_mode": "
         for i in range(120)]
 fake = FakeTMS(fail_rate=0.3, seed=1, ndrs=ndrs, bad_pincodes={"411099"})
 main.tms.s, main.tms.sleep, main.tms.key = fake, (lambda s: None), None
+import datetime as dt  # noqa: E402
+main.today = lambda: dt.date(2026, 12, 28)  # a Monday, so "kal" is never a Sunday
 
 main.poll_once()
 main.poll_once()  # second poll must not duplicate anything
