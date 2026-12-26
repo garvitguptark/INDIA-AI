@@ -33,6 +33,7 @@ button{cursor:pointer}button.primary{background:var(--acc);color:#fff;border-col
 </head>
 <body>
 <header><h1>Dellivery NDR desk</h1><small>failed COD deliveries, rescued on chat</small><span id="health"></span></header>
+<div id="mode" style="display:none;padding:8px 24px;background:#fbe6da;color:#8a3a17;font-weight:600"></div>
 <section class="kpis" id="kpis"></section>
 <main>
   <div class="panel">
@@ -58,7 +59,7 @@ async function kpis(){
     ['Opted out',s.opted_out],['Reached < 30 min',s.reached_30min_pct==null?'–':s.reached_30min_pct+'%'],
     ['Median resolve',s.median_resolve_min==null?'–':s.median_resolve_min+' min'],['Cost per NDR',s.cost_per_ndr_inr==null?'–':'₹'+s.cost_per_ndr_inr],['Total spend','₹'+s.cost_total_inr]];
   $('#kpis').innerHTML=k.map(([l,v,c])=>`<div class="kpi ${c||''}"><b>${esc(v)}</b><span>${l}</span></div>`).join('');
-  const w=s.worker; $('#health').textContent=`TMS ${s.tms.connected?'connected':'not connected'} · ${s.tms.calls} calls, ${s.tms.retries} retries · writes queued ${s.writes_pending} · AI: ${s.llm}`+` · ${w.phase}`+(w.last_error?` · error: ${w.last_error}`:'')+(s.tms.last_failure?` · last TMS failure: ${s.tms.last_failure}`:'');
+  const w=s.worker; const md=$('#mode'); md.style.display=(w.mode||'').startsWith('OFFLINE')?'block':'none'; md.textContent=w.mode||''; $('#health').textContent=`TMS ${s.tms.connected?'connected':'not connected'} · ${s.tms.calls} calls, ${s.tms.retries} retries · writes queued ${s.writes_pending} · AI: ${s.llm}`+` · ${w.phase}`+(w.last_error?` · error: ${w.last_error}`:'')+(s.tms.last_failure?` · last TMS failure: ${s.tms.last_failure}`:'');
 }
 async function list(){
   const rows=await api(`/api/convs?state=${$('#state').value}&q=${encodeURIComponent($('#q').value)}`);

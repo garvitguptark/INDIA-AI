@@ -1,6 +1,7 @@
 """In-memory stand-in for the TMS sandbox that behaves badly on purpose:
 random 500s (including 500s AFTER the write was applied, the nastiest case), 429s, and
 Idempotency-Key dedupe exactly as Karan described. Used by the eval to prove no double-booking."""
+import datetime
 import json
 import random
 
@@ -36,6 +37,16 @@ class FakeTMS:
                 return Resp(500, {"error": "boom"})
             page, per = int(params.get("page", 1)), int(params.get("per_page", 50))
             return Resp(200, {"data": self.ndrs[(page - 1) * per: page * per], "page": page})
+        if method == "POST" and path == "sandbox/ndr":
+            n = len(self.ndrs) + 1
+            ndr = {"ndr_id": f"NDRDEMO{n:05d}", "awb": f"DLVDEMO{n:06d}", "brand": "boAt",
+                   "reason_code": json.get("reason_code"), "payment_mode": "COD", "cod_amount": 599,
+                   "attempted_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                   "customer": {"name": json.get("customer_name"), "phone": "9000000000",
+                                "preferred_language": json.get("language")},
+                   "address": {"line1": "1, Demo Street", "city": "Chennai", "pincode": "600020"}}
+            self.ndrs.insert(0, ndr)
+            return Resp(201, {"ndr": ndr})
         if method == "GET" and path.startswith("pincodes/"):
             if self.rng.random() < self.fail_rate:
                 return Resp(500, {"error": "boom"})

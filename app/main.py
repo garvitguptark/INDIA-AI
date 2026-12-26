@@ -33,7 +33,7 @@ store = Store(ENV("DB_PATH", "ndr.db"))
 tms = TMS(ENV("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"), ENV("TMS_API_KEY") or store.get("tms_key"))
 llm = nlu.LLM()
 lock = threading.RLock()  # ponytail: one lock for all conversations; per-conversation locks if this gets busy
-status = {"phase": "starting", "last_poll": None, "last_error": None, "ingested": 0, "next_page": 1,
+status = {"mode": "connecting", "phase": "starting", "last_poll": None, "last_error": None, "ingested": 0, "next_page": 1,
           "ndr_fields": None}
 
 
@@ -114,10 +114,34 @@ def run_timers():
         handle(r["ndr_id"], ("timeout",))
 
 
+def offline_demo(reason):
+    """Sandbox unusable: switch to the bundled 2,000 pack NDRs behind a deliberately flaky in-process TMS,
+    so the desk and the bot can still be demoed. Shown loudly on the dashboard; nothing pretends to be live."""
+    from eval.fake_tms import FakeTMS
+    now = dt.datetime.now(dt.timezone.utc)
+    ndrs = []
+    for i, line in enumerate(open(pathlib.Path(__file__).parents[1] / "data/ndr_events.jsonl", encoding="utf-8")):
+        n = json.loads(line)
+        n["attempted_at"] = (now - dt.timedelta(minutes=5 + i % 20)).isoformat()  # fresh, like the sandbox does
+        ndrs.append(n)
+    tms.s, tms.key = FakeTMS(fail_rate=0.1, ndrs=ndrs[:int(ENV("DEMO_NDRS", "200"))]), "offline-demo"
+    status["mode"] = f"OFFLINE DEMO: pack NDRs on a simulated TMS ({reason})"
+
+
 def ensure_key():
-    if not tms.key:
-        status["phase"] = "creating sandbox tenant (can take a minute)"
+    if tms.key:
+        return
+    if ENV("DEMO_MODE") == "1":
+        return offline_demo("DEMO_MODE=1")
+    status["phase"] = "creating sandbox tenant (can take a minute)"
+    try:
         store.put("tms_key", tms.create_tenant())
+        status["mode"] = "live sandbox"
+    except TMSError:
+        status["tenant_failures"] = status.get("tenant_failures", 0) + 1
+        if status["tenant_failures"] >= int(ENV("TENANT_TRIES", "3")):
+            return offline_demo("sandbox kept failing to create a tenant: " + str(tms.stats["last_failure"])[:120])
+        raise
 
 
 def poll_once():

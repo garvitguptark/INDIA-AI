@@ -45,7 +45,7 @@ class TMS:
         self.stats["retries"] += 1
         self.stats["last_failure"] = f"{time.strftime('%H:%M:%S')} {what}"[:300]
 
-    def _req(self, method, path, json=None, params=None, idem=None, timeout=None):
+    def _req(self, method, path, json=None, params=None, idem=None, timeout=None, retries=None):
         if method != "GET" and not idem and not path.startswith("/v1/sandbox"):
             raise ValueError("refusing to write to the TMS without an Idempotency-Key")
         headers = {"User-Agent": "dellivery-ndr-rescue/1.0", "Accept": "application/json"}
@@ -53,7 +53,7 @@ class TMS:
             headers["Authorization"] = f"Bearer {self.key}"
         if idem:
             headers["Idempotency-Key"] = idem
-        for attempt in range(self.retries):
+        for attempt in range(retries or self.retries):
             self._throttle()
             self.stats["calls"] += 1
             wait = min(30, 2 ** attempt) * (0.5 + random.random())
@@ -85,10 +85,11 @@ class TMS:
         raise TMSError("retries_exhausted", self.stats["last_failure"])
 
     # ---- sandbox ----
-    def create_tenant(self, name="ndr-rescue-pilot"):
-        # Creating a tenant seeds 2,000 NDRs, so give it time, and send a key so a retry
-        # after a timeout doesn't create a second tenant (if the sandbox honours it here).
-        data = self._req("POST", "/v1/sandbox/tenants", json={"name": name}, idem=f"tenant:{name}", timeout=180)
+    def create_tenant(self, name="ndr-rescue"):
+        # Each try uses a fresh name: an earlier try may have created the tenant before timing out,
+        # and reusing its name made the sandbox answer 500. Creation seeds 2,000 NDRs, so wait long.
+        name = f"{name}-{int(time.time())}-{random.randint(1000, 9999)}"
+        data = self._req("POST", "/v1/sandbox/tenants", json={"name": name}, timeout=180, retries=1)
         nested = data.get("tenant") or data.get("data") or {}
         self.key = next((d[k] for d in (data, nested) if isinstance(d, dict)
                          for k in ("api_key", "key", "token", "apiKey", "access_token", "secret") if d.get(k)), None)

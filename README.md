@@ -170,6 +170,13 @@ no-reply timer for a demo.
 | `MSG_COST_INR` | 0.12 | per business-initiated message |
 | `OPS_CONTACT` | placeholder | what abusive customers are told |
 | `DB_PATH` | `ndr.db` | SQLite file |
+| `DEMO_MODE` | off | `1` = skip the sandbox and run the bundled pack NDRs on a simulated, deliberately flaky TMS |
+| `TENANT_TRIES` | 3 | sandbox tenant attempts before falling back to the offline demo |
+
+**If the sandbox is down:** after `TENANT_TRIES` failed tenant creations the service switches to an
+offline demo: the first 200 NDRs from the pack's `ndr_events.jsonl`, served by the same fake TMS the eval
+uses (10% of calls fail, Idempotency-Key dedupe). A banner on the dashboard says so, and `/api/stats`
+shows `"mode"`. The bot, retries, idempotency and dashboard are the same code either way.
 
 **Deploy (Render free plan):** New, Blueprint, pick this repo; `render.yaml` does the rest. Add
 `LLM_API_KEY` in Render's environment settings if you want the LLM fallback.
