@@ -146,12 +146,21 @@ So we stay under Rs 10 per rescued shipment as long as more than about 1 in 40 N
 target is a re-attempt success above 70%, so the margin is wide. The dashboard shows live total spend,
 cost per NDR and cost per rescue (messages counted when sent, LLM cost from real token counts).
 
-## Running it
+## Setup
 
 ```bash
+git clone https://github.com/garvitguptark/INDIA-AI && cd INDIA-AI
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env               # optional, every value has a default
 uvicorn app.main:app --reload      # open http://localhost:8000
 ```
+
+No API key is needed: without `LLM_API_KEY` the bot runs on rules only, and without `TMS_API_KEY` it creates a
+sandbox tenant itself. Architecture, data model and trade-offs are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+**Test logins:** none. The desk dashboard has no login in this pilot (phone numbers are masked). To act as a
+customer, open any conversation and click **Customer view**.
 
 On start, the worker creates a sandbox tenant (`POST /v1/sandbox/tenants`), polls the NDR feed, and greets
 every open NDR. Open a conversation in the dashboard, click **Customer view** to reply as the customer, and
@@ -181,6 +190,51 @@ shows `"mode"`. The bot, retries, idempotency and dashboard are the same code ei
 
 **Deploy (Render free plan):** New, Blueprint, pick this repo; `render.yaml` does the rest. Add
 `LLM_API_KEY` in Render's environment settings if you want the LLM fallback.
+
+## Feature status
+
+| Requirement from the brief | Status |
+|---|---|
+| Chat in the customer's language (en, hi, Hinglish, ta) | Done: detection per message, human-written replies in all four |
+| New delivery slot: today to 3 days, no Sundays, morning/afternoon/evening | Done, IST, invalid days refused with a clear ask |
+| Corrected address with house no, landmark, pincode; pincode checked first | Done via `GET /v1/pincodes/{pin}` |
+| COD to prepaid, TMS sends the link | Done via `POST /shipments/{awb}/payment-mode` |
+| RTO when the customer insists they never ordered | Done, no arguing |
+| STOP: opt-out endpoint, never message again | Done, enforced in the state machine, timers and desk API |
+| One reminder, then the desk | Done |
+| Abusive customers closed politely | Done, with desk contact, no write-back |
+| No refunds, discounts or free delivery promised | Done: the LLM never writes text |
+| No phones or addresses to third-party AI | Done: addresses never sent, everything else redacted and logged |
+| Never double-book; survive 500s and the 30/min limit | Done: Idempotency-Key, outbox, limiter, retries |
+| Poll the feed (webhook drops events) | Done, plus `/webhooks/tms` |
+| Desk sees every conversation and can take over | Done |
+| Rescued count and cost per rescued shipment | Done, live on the dashboard |
+| English translation for the desk | Done, from templates and rules, no AI call |
+| Real WhatsApp delivery | Not done: built-in customer simulator instead |
+| Re-attempt success tracking (did it deliver?) | Not done: needs delivery events |
+| Desk login / SSO | Not done |
+
+## AI usage log
+
+I built this with Claude, Anthropic's AI assistant, working as a coding agent. What that looked like:
+
+- **Reading the pack:** the AI unpacked the brief, transcript and data, profiled the 300 gold chats by
+  outcome and language, and pulled the sandbox's endpoint list from its docs page.
+- **Design:** we chose rules-first with an intent-only LLM fallback, the pure state machine and the
+  idempotent outbox together; the reasoning is in the design decisions above and in ARCHITECTURE.md.
+- **Code:** the AI wrote the modules, the eval harness and the flaky fake TMS, and committed in small steps.
+  I reviewed the behaviour through the eval output and the live dashboard.
+- **Eval-driven fixes:** the first eval run scored 265/300; the misses were the eval's own timing check for
+  redirect and no-promise chats, which we fixed. Language detection went from 97.5% to 100% after excluding
+  bare "STOP". A second set of 26 hand-written paraphrases found gaps (opt-out phrasing, "tmrw", address
+  intros) that we fixed in the rules.
+- **Deploy debugging:** on Render the sandbox's tenant creation timed out and then returned 500. The AI added
+  longer timeouts, visible failure reporting in `/api/stats`, unique tenant names, and the labelled offline
+  demo fallback.
+- **UI:** dashboard redesigned twice on my feedback (light, then a dark console theme), using the unslop
+  design rules.
+- **Runtime AI:** the deployed bot uses no LLM unless `LLM_API_KEY` is set, and then only for replies the
+  rules can't place, with redacted text.
 
 ## Limits and what I'd do next
 
