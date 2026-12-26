@@ -69,9 +69,10 @@ def handle(ndr_id, event):
                 if w["action"] == "opt_out":  # honour STOP locally at once; the TMS call can follow
                     store.add_msg(ndr_id, "bot", e["ok"])
                     e["ok"] = ""
-                store.q("insert or ignore into tms_write(idem_key,ndr_id,action,awb,payload,ok_text,status,at) "
-                        "values(?,?,?,?,?,?,'pending',?)", (w["idempotency_key"], ndr_id, w["action"], w["awb"],
-                                                           json.dumps(w["payload"]), e["ok"], time.time()))
+                store.q("insert or ignore into tms_write(idem_key,ndr_id,action,awb,payload,ok_text,ok_en,status,at) "
+                        "values(?,?,?,?,?,?,?,'pending',?)", (w["idempotency_key"], ndr_id, w["action"], w["awb"],
+                                                             json.dumps(w["payload"]), str(e["ok"]),
+                                                             getattr(e["ok"], "en", None), time.time()))
 
 
 def ingest(ndr):
@@ -107,7 +108,7 @@ def flush_writes():
             continue
         store.q("update tms_write set status='done', attempts=attempts+1 where idem_key=?", (w["idem_key"],))
         if w["ok_text"]:
-            store.add_msg(w["ndr_id"], "bot", w["ok_text"])
+            store.add_msg(w["ndr_id"], "bot", w["ok_text"], en=w["ok_en"])
 
 
 def run_timers():
@@ -171,7 +172,7 @@ def simulate_customers(limit=4):
         done = len([m for m in store.msgs(r["ndr_id"]) if m["sender"] == "customer"])
         if done >= len(turns) or now - r["last_bot_at"] < (delay if done == 0 else 8):
             continue
-        store.add_msg(r["ndr_id"], "customer", turns[done], sim=1)
+        store.add_msg(r["ndr_id"], "customer", turns[done], sim=1, en=nlu.gloss(turns[done], today()))
         handle(r["ndr_id"], ("customer", turns[done]))
         sent += 1
         if sent >= limit:
@@ -298,7 +299,7 @@ async def customer_says(ndr_id: str, req: Request):
     text = (await req.json()).get("text", "").strip()[:1000]
     if not text or not store.has(ndr_id):
         raise HTTPException(400)
-    store.add_msg(ndr_id, "customer", text)
+    store.add_msg(ndr_id, "customer", text, en=nlu.gloss(text, today()))
     handle(ndr_id, ("customer", text))
     return {"ok": True}
 

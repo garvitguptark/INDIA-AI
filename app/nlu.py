@@ -208,3 +208,25 @@ def understand(text, today, llm=None, names=(), log=None):
     if out["intent"] == "reattempt":
         return {"intent": "reattempt", "day_offset": out.get("day_offset"), "slot": out.get("slot")}
     return {"intent": out["intent"]}
+
+
+GLOSS = {"opt_out": "Asks us to stop messaging", "abusive": "Angry or abusive", "discount": "Asks for a discount or refund",
+         "prepaid": "Wants to pay online instead of cash", "rto": "Doesn't want the parcel, return it",
+         "affirm": "Yes, that's correct", "deny": "No, that's not right", "unknown": "Something unrelated to the delivery"}
+
+
+def gloss(text: str, today) -> str | None:
+    """Rough English meaning of a non-English customer reply, from the same rules the bot uses (no AI call)."""
+    if detect_lang(text, "en") == "en":
+        return None
+    r = classify(text, today)
+    i = r["intent"]
+    if i == "reattempt":
+        day = {0: "today", 1: "tomorrow", 2: "day after tomorrow"}.get(r["day_offset"], "another day")
+        return f"Deliver {day}" + (f", in the {r['slot']}" if r["slot"] else "")
+    if i == "address":
+        parts = [r.get("line1"), r.get("landmark") and "near " + r["landmark"], r.get("pincode") and "pincode " + r["pincode"]]
+        return "Address is wrong. New address: " + ", ".join(p for p in parts if p) if any(parts) else "Address is wrong"
+    if i == "pincode":
+        return f"Pincode is {r['pincode']}"
+    return GLOSS.get(i)

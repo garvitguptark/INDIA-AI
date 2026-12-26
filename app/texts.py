@@ -118,13 +118,26 @@ def fmt_date(d: dt.date, lang: str) -> str:
     return f"{T[lang]['days'][d.weekday()]} {d.day} {d.strftime('%b')}"
 
 
-def say(lang: str, key: str, **kw) -> str:
-    lang = lang if lang in T else "en"
+class Msg(str):
+    """A customer-facing message that also carries its English version, for the desk (en is None if already English)."""
+    en = None
+
+
+def _fmt(lang, key, kw):
+    kw = dict(kw)
     if "slot" in kw:
         kw["slot"] = T[lang]["slots"][kw["slot"]]
     if "date" in kw and isinstance(kw["date"], dt.date):
         kw["date"] = fmt_date(kw["date"], lang)
     return T[lang][key].format(**kw)
+
+
+def say(lang: str, key: str, **kw) -> str:
+    lang = lang if lang in T else "en"
+    m = Msg(_fmt(lang, key, kw))
+    if lang != "en":
+        m.en = _fmt("en", key, kw)
+    return m
 
 
 assert all(T[l].keys() == T["en"].keys() for l in T), "every language needs every message"

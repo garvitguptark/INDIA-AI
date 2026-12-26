@@ -114,6 +114,8 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stro
 .chat{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
 .msg{max-width:min(76%,520px);padding:8px 12px;border-radius:12px;white-space:pre-wrap}
 .msg .by{display:block;font-size:11px;line-height:16px;color:var(--mute)}
+.msg .en{display:block;margin-top:4px;padding-top:4px;border-top:1px solid var(--line);font-size:12px;line-height:16px;color:var(--mute)}
+.msg .en::before{content:"English: ";color:var(--ink2)}
 .msg.customer{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
 .msg.bot{align-self:flex-end;background:var(--accent-soft);border-bottom-right-radius:4px}
 .msg.agent{align-self:flex-end;background:var(--violet-soft);border-bottom-right-radius:4px}
@@ -267,7 +269,7 @@ async function detail(){
       ${route(c,d)}
       ${d.writes.length?`<div class="writes">${d.writes.map(w=>`<span class="write"><span class="pill ${WS[w.status]||'t-grey'}">${esc(w.status)}</span> TMS ${esc(W[w.action]||w.action)} ${esc(Object.values(JSON.parse(w.payload||'{}')).filter(Boolean).join(' · '))} <code title="Idempotency-Key: ${esc(w.idem_key)}">key ${esc(w.idem_key.slice(-10))}</code></span>`).join('')}</div>`:''}
     </div>
-    <div class="chat" id="chat">${d.messages.map(m=>`<div class="msg ${esc(m.sender)}"><span class="by">${m.sender==='customer'?'Customer'+(m.sim?' (simulated)':''):m.sender==='agent'?'Desk agent':'Bot'} · ${new Date(m.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>${esc(m.text)}</div>`).join('')}</div>
+    <div class="chat" id="chat">${d.messages.map(m=>`<div class="msg ${esc(m.sender)}"><span class="by">${m.sender==='customer'?'Customer'+(m.sim?' (simulated)':''):m.sender==='agent'?'Desk agent':'Bot'} · ${new Date(m.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>${esc(m.text)}${m.en?`<span class="en">${esc(m.en)}</span>`:''}</div>`).join('')}</div>
     <div class="actions">${c.state==='OPTED_OUT'?'<span class="note">Customer said STOP, so nobody can message them again</span>':
       human?`<label class="field"><input id="msg" placeholder="Reply as the desk" aria-label="Reply as the desk"></label><button class="btn primary" id="send">Send</button><button class="btn" id="release">Hand back to bot</button>`
            :`<button class="btn primary" id="take">Take over</button><button class="btn" id="tick" title="Pretend the no-reply timer fired">Fire timer</button>`}
